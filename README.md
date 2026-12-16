@@ -76,6 +76,64 @@ npm run dev                            # UI on http://localhost:5173 (proxies /a
 4. Run scans from the Reconnaissance / Network / Web / OSINT pages. Any non-whitelisted target is rejected with HTTP 403 and logged.
 5. Review findings in **Vulnerabilities**, ask the **AI Assistant**, export from **Reports**.
 
+## CLI usage
+
+All scan engines are also available from the command line (no web UI or database needed) —
+handy for Termux, SSH or scripting:
+
+```bash
+cd backend
+python cli.py network 127.0.0.1 --ports 22,80,8000 --confirm-authorized
+python cli.py recon example.com --confirm-authorized --json result.json
+python cli.py web example.com --confirm-authorized
+python cli.py vuln example.com --confirm-authorized        # CVE KB + NVD live lookup
+python cli.py password-eval "123456" "MyS3cretPass!42"
+python cli.py hash-compare
+python cli.py policy --length 20
+```
+
+Target-based scans refuse to run without `--confirm-authorized`, the command-line
+acknowledgment that you have explicit permission to test the target.
+
+Generate a professional audit report from any scan export:
+
+```bash
+python cli.py recon example.com --confirm-authorized --json scan.json
+python cli.py report scan.json --format html --title "Audit client X"   # or md / pdf
+python cli.py doctor        # verify the environment (required vs optional components)
+```
+
+`report --format pdf` requires `reportlab`; without it the CLI falls back to HTML
+(which opens in any browser, including a phone). The only *required* dependency of
+the CLI is `httpx`.
+
+## XSS Hunter
+
+A dedicated standalone tool for reflected-XSS discovery: `backend/xssscan.py`,
+standard library only (zero dependencies), usable even where `httpx` is not installed:
+
+```bash
+cd backend
+python xssscan.py "http://10.0.0.5/search?q=test" --confirm-authorized --json xss.json
+python xssscan.py "http://10.0.0.5/search" --data "q=x&page=1" --confirm-authorized
+python xssscan.py "http://10.0.0.5/search?q=x" --confirm-authorized --report html
+python cli.py report xss.json --format html --title "XSS audit"   # full report from the export
+```
+
+How it works — strictly non-destructive:
+
+1. **Reflection**: injects a unique inert marker (`sx……`) in each query parameter and
+   each discovered form field; no executable payload is ever sent.
+2. **Context analysis**: classifies each reflection (HTML body, attribute, tag,
+   `<script>` block) to determine how dangerous it is.
+3. **Escape probing**: sends benign special characters (`"'><>(){}`) and checks which
+   survive unescaped — breakout characters mean real exploitability.
+4. **Verdict**: `critical` (script context), `high` (attribute/HTML breakout),
+   `medium` (partial escaping), `info` (escaped or not reflected), with CVSS and fixes.
+
+Guards: `--confirm-authorized` required, request budget (`--max-requests`), delay
+between requests (`--delay`), bounded parameters and forms.
+
 ## Security model
 
 - **Authorization gate**: a scan is refused unless the project is flagged `authorized` with a reference AND the target matches the project whitelist (exact or wildcard).
