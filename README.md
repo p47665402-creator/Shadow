@@ -107,6 +107,33 @@ python cli.py doctor        # verify the environment (required vs optional compo
 (which opens in any browser, including a phone). The only *required* dependency of
 the CLI is `httpx`.
 
+## XSS Hunter
+
+A dedicated standalone tool for reflected-XSS discovery: `backend/xssscan.py`,
+standard library only (zero dependencies), usable even where `httpx` is not installed:
+
+```bash
+cd backend
+python xssscan.py "http://10.0.0.5/search?q=test" --confirm-authorized --json xss.json
+python xssscan.py "http://10.0.0.5/search" --data "q=x&page=1" --confirm-authorized
+python xssscan.py "http://10.0.0.5/search?q=x" --confirm-authorized --report html
+python cli.py report xss.json --format html --title "XSS audit"   # full report from the export
+```
+
+How it works — strictly non-destructive:
+
+1. **Reflection**: injects a unique inert marker (`sx……`) in each query parameter and
+   each discovered form field; no executable payload is ever sent.
+2. **Context analysis**: classifies each reflection (HTML body, attribute, tag,
+   `<script>` block) to determine how dangerous it is.
+3. **Escape probing**: sends benign special characters (`"'><>(){}`) and checks which
+   survive unescaped — breakout characters mean real exploitability.
+4. **Verdict**: `critical` (script context), `high` (attribute/HTML breakout),
+   `medium` (partial escaping), `info` (escaped or not reflected), with CVSS and fixes.
+
+Guards: `--confirm-authorized` required, request budget (`--max-requests`), delay
+between requests (`--delay`), bounded parameters and forms.
+
 ## Security model
 
 - **Authorization gate**: a scan is refused unless the project is flagged `authorized` with a reference AND the target matches the project whitelist (exact or wildcard).
