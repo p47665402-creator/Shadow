@@ -1,0 +1,24 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
+      DATABASE_URL: sqlite:////data/shadowx.db
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ShadowX-ChangeMe1}
+      CORS_ORIGINS: http://localhost:8080
+      REQUIRE_EXPLICIT_AUTHORIZATION: "true"
+    volumes:
+      - shadowx-data:/data
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  shadowx-data:
