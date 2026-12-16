@@ -76,6 +76,25 @@ npm run dev                            # UI on http://localhost:5173 (proxies /a
 4. Run scans from the Reconnaissance / Network / Web / OSINT pages. Any non-whitelisted target is rejected with HTTP 403 and logged.
 5. Review findings in **Vulnerabilities**, ask the **AI Assistant**, export from **Reports**.
 
+## CLI usage
+
+All scan engines are also available from the command line (no web UI or database needed) —
+handy for Termux, SSH or scripting:
+
+```bash
+cd backend
+python cli.py network 127.0.0.1 --ports 22,80,8000 --confirm-authorized
+python cli.py recon example.com --confirm-authorized --json result.json
+python cli.py web example.com --confirm-authorized
+python cli.py vuln example.com --confirm-authorized        # CVE KB + NVD live lookup
+python cli.py password-eval "123456" "MyS3cretPass!42"
+python cli.py hash-compare
+python cli.py policy --length 20
+```
+
+Target-based scans refuse to run without `--confirm-authorized`, the command-line
+acknowledgment that you have explicit permission to test the target.
+
 ## Security model
 
 - **Authorization gate**: a scan is refused unless the project is flagged `authorized` with a reference AND the target matches the project whitelist (exact or wildcard).
