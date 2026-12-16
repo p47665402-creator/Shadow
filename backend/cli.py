@@ -6,11 +6,16 @@ confirmation on the command line, and nothing is destructive.
 Usage:
     python cli.py network 127.0.0.1 --ports 22,80,8000 --confirm-authorized
     python cli.py recon example.com --confirm-authorized --json result.json
+    python cli.py report result.json --format html --title "Audit client X"
     python cli.py password-eval "123456" "MyS3cretPass!42"
-    python cli.py policy
+    python cli.py doctor
 """
 import argparse
+import datetime
+import html as html_module
 import json
+import os
+import shutil
 import sys
 
 from app.services import cve_map, dns_recon, http_scan, password_lab, port_scan, tls_scan, whois_scan
@@ -199,6 +204,183 @@ def cmd_policy(args) -> int:
     return _finish(out, [], args)
 
 
+def _load_scan_data(path: str) -> tuple[dict, list, str]:
+    with open(path, encoding="utf-8") as fh:
+        payload = json.load(fh)
+    if "findings" in payload and "result" in payload:
+        return payload.get("result", {}), payload.get("findings", []), payload.get("module", "scan")
+    if "findings" in payload:
+        return payload.get("result", payload), payload["findings"], payload.get("module", "scan")
+    raise ValueError("File does not look like a SHADOW X CLI export (missing 'findings').")
+
+
+def _report_md(title: str, result: dict, findings: list, module: str) -> str:
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    counts: dict[str, int] = {}
+    for f in findings:
+        counts[f.get("severity", "info")] = counts.get(f.get("severity", "info"), 0) + 1
+    lines = [
+        f"# SHADOW X — {title}",
+        "",
+        f"*Generated {now} · module: {module} · ADVANCED CYBERSECURITY & PENTEST LAB*",
+        "",
+        "## Executive summary",
+        "",
+        f"{len(findings)} finding(s): "
+        + ", ".join(f"{sev}: {counts[sev]}" for sev in ("critical", "high", "medium", "low", "info") if counts.get(sev))
+        + ". Remediation starts with critical and high items.",
+        "",
+        "## Findings",
+        "",
+    ]
+    if not findings:
+        lines.append("No findings recorded.")
+    for i, f in enumerate(sorted(findings, key=lambda x: SEVERITY_ORDER.get(x.get("severity", "info"), 5)), 1):
+        lines.append(f"### {i}. [{f.get('severity', 'info').upper()}] {f.get('title', '')}")
+        if f.get("cvss"):
+            lines.append(f"*CVSS {f['cvss']:.1f}*" + (f" · {f['cve_ids']}" if f.get("cve_ids") else ""))
+        if f.get("description"):
+            lines.append(f"\n{f['description']}\n")
+        if f.get("evidence"):
+            lines.append(f"**Evidence:** {f['evidence']}")
+        if f.get("recommendation"):
+            lines.append(f"\n**Recommendation:** {f['recommendation']}\n")
+    lines += [
+        "## Remediation plan",
+        "",
+        "1. Critical: patch or isolate within 48h.",
+        "2. High: within one week (patch, restrict exposure, MFA).",
+        "3. Medium: within a month (hardening headers, TLS policy).",
+        "4. Low/Info: continuous improvement. Re-scan after each fix.",
+        "",
+        "---",
+        "Authorized auditing only — every scan requires explicit permission for the target.",
+    ]
+    return "\n".join(lines)
+
+
+def _report_html(md_text: str) -> str:
+    import re
+
+    body = html_module.escape(md_text)
+    body = re.sub(r"^### (.*)$", r"<h3>\1</h3>", body, flags=re.M)
+    body = re.sub(r"^## (.*)$", r"<h2>\1</h2>", body, flags=re.M)
+    body = re.sub(r"^# (.*)$", r"<h1>\1</h1>", body, flags=re.M)
+    body = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", body)
+    body = re.sub(r"\*(.+?)\*", r"<em>\1</em>", body)
+    body = re.sub(r"^---$", r"<hr>", body, flags=re.M)
+    body = "\n".join(f"<p>{line}</p>" if line and not line.startswith("<h") and line != "<hr>" else line
+                     for line in body.splitlines())
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<title>SHADOW X Report</title><style>body{background:#050807;color:#d7e4dd;"
+        "font-family:sans-serif;max-width:820px;margin:2em auto;padding:0 1em}"
+        "h1{color:#00e676}h2{color:#00e676;border-bottom:1px solid #1c2b24;padding-bottom:4px}"
+        "h3{color:#ffc400}hr{border-color:#1c2b24}</style></head>"
+        f"<body>{body}</body></html>"
+    )
+
+
+def cmd_report(args) -> int:
+    result, findings, module = _load_scan_data(args.input)
+    if args.format == "pdf":
+        try:
+            from app.services import report as pdf_report
+
+            class _T:  # minimal adapter for the shared PDF builder
+                kind, value, note = "domain", args.input, ""
+            class _P:
+                id, name, client, targets, authorization_ref = 1, args.title, "", [_T()], "CLI run"
+
+            data = {
+                "project": _P(), "scans": [], "findings": [
+                    type("F", (), {
+                        "severity": f.get("severity", "info"), "cvss": f.get("cvss") or 0.0,
+                        "cve_ids": f.get("cve_ids", ""), "title": f.get("title", ""),
+                        "description": f.get("description", ""), "evidence": str(f.get("evidence", "")),
+                        "recommendation": f.get("recommendation", ""),
+                    })() for f in findings
+                ],
+                "by_severity": {
+                    s: sum(1 for f in findings if f.get("severity") == s)
+                    for s in ("critical", "high", "medium", "low", "info")
+                },
+                "generated_at": datetime.datetime.now().isoformat(),
+            }
+            content = pdf_report.generate_pdf(data)
+            out = args.output or f"{os.path.splitext(args.input)[0]}.pdf"
+            with open(out, "wb") as fh:
+                fh.write(content)
+            print(f"PDF report written: {out}")
+            return 0
+        except ImportError:
+            print("reportlab is not installed in this environment; falling back to HTML.")
+            args.format = "html"
+    md = _report_md(args.title, result, findings, module)
+    if args.format == "html":
+        content, out = _report_html(md), args.output or f"{os.path.splitext(args.input)[0]}.html"
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        print(f"HTML report written: {out} (open it in the phone browser)")
+    else:
+        out = args.output or f"{os.path.splitext(args.input)[0]}.md"
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(md)
+        print(f"Markdown report written: {out}")
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    print("\n== SHADOW X ENVIRONMENT CHECK ==")
+    missing_required = False
+
+    def check(label, condition, hint="", required=True):
+        nonlocal missing_required
+        mark = "✓" if condition else ("✗" if required else "○")
+        print(f"  {mark} {label}" + (f" — {hint}" if hint and not condition else ""))
+        if not condition and required:
+            missing_required = True
+
+    check(f"Python {sys.version.split()[0]}", sys.version_info >= (3, 10), "Python 3.10+ required")
+    try:
+        import httpx  # noqa: F401
+
+        check("httpx (web/OSINT/NVD scans)", True)
+    except ImportError:
+        check("httpx (web/OSINT/NVD scans)", False, "python -m pip install httpx")
+    try:
+        import reportlab  # noqa: F401
+
+        check("reportlab (PDF reports)", True)
+    except ImportError:
+        check("reportlab (PDF reports)", False, "optional: python -m pip install reportlab (HTML/MD reports work without it)", required=False)
+    check("nmap engine (optional)", shutil.which("nmap") is not None, "pkg install nmap / apt install nmap", required=False)
+    try:
+        import dns.resolver  # type: ignore # noqa: F401
+
+        check("dnspython (MX/NS/TXT records)", True)
+    except ImportError:
+        check("dnspython (MX/NS/TXT records)", False, "optional: python -m pip install dnspython (A/AAAA work without it)", required=False)
+    check("Web API stack (optional)", _api_stack_ok(), "python -m pip install fastapi uvicorn sqlalchemy pydantic python-multipart", required=False)
+    try:
+        dns_recon.resolve_host("example.com")
+        check("Network reachability (DNS)", True)
+    except Exception:
+        check("Network reachability (DNS)", False, "no DNS resolution: recon/OSINT will fail offline (network scans still work)", required=False)
+    print("\n  Result: " + ("READY — all required components present. Items marked ○ are optional enhancements."
+                           if not missing_required else "INCOMPLETE — fix the ✗ items above."))
+    return 0 if not missing_required else 1
+
+
+def _api_stack_ok() -> bool:
+    for module in ("fastapi", "uvicorn", "sqlalchemy", "pydantic"):
+        try:
+            __import__(module)
+        except ImportError:
+            return False
+    return True
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="shadowx", description="SHADOW X CLI — authorized security auditing only.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -231,6 +413,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_pol = sub.add_parser("policy", help="Generate a password policy + example")
     p_pol.add_argument("--length", type=int, default=16)
     p_pol.set_defaults(func=cmd_policy)
+
+    p_rep = sub.add_parser("report", help="Generate an audit report (md/html/pdf) from a --json export")
+    p_rep.add_argument("input", help="JSON file previously saved with --json")
+    p_rep.add_argument("--format", choices=("md", "html", "pdf"), default="md")
+    p_rep.add_argument("--title", default="Audit report")
+    p_rep.add_argument("--output", help="Output file (default: alongside the input)")
+    p_rep.set_defaults(func=cmd_report)
+
+    p_doc = sub.add_parser("doctor", help="Check the environment: dependencies, optional engines, network")
+    p_doc.set_defaults(func=cmd_doctor)
     return parser
 
 

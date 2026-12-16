@@ -95,6 +95,18 @@ python cli.py policy --length 20
 Target-based scans refuse to run without `--confirm-authorized`, the command-line
 acknowledgment that you have explicit permission to test the target.
 
+Generate a professional audit report from any scan export:
+
+```bash
+python cli.py recon example.com --confirm-authorized --json scan.json
+python cli.py report scan.json --format html --title "Audit client X"   # or md / pdf
+python cli.py doctor        # verify the environment (required vs optional components)
+```
+
+`report --format pdf` requires `reportlab`; without it the CLI falls back to HTML
+(which opens in any browser, including a phone). The only *required* dependency of
+the CLI is `httpx`.
+
 ## Security model
 
 - **Authorization gate**: a scan is refused unless the project is flagged `authorized` with a reference AND the target matches the project whitelist (exact or wildcard).
